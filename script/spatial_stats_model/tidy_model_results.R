@@ -5,38 +5,46 @@ rds_files <- list.files(tree_dir, pattern = "\\.rds$", full.names = TRUE)
 cities <- gsub("\\.rds$", "", basename(rds_files))
 phe_types <- c("SOS_04", "SOS_06", "EOS_04", "EOS_06")
 
-prepare_coef_summary <- function(r_output_dir, phe_type){
+prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL){
+  summary_path <- file.path(r_output_dir, paste0(phe_type, "_summary.rds"))
+  if (file.exists(summary_path)){
+    message(paste0("Existing: ", summary_path))
+    return(NULL)
+  }
   pattern = paste0(phe_type,"\\.rds$")
   files <- list.files(r_output_dir, pattern = pattern, full.names = TRUE)
   coef_summary <- data.frame()
+  failed <- FALSE
   # for one genus
   for (file in files) {
     message(paste0("Processing file: ", file))
-    model_data <- readRDS(file)
-    species <- model_data$species
-    # beta_names <- c("beta[0]", "beta[AvgTemp_mean]", "beta[Sum_mm_sum]", "beta[srad_mean]")
-    # df_list <- lapply(seq_along(model_data$res$marginals.fixed), function(i) {
-    #   data.frame(x = model_data$res$marginals.fixed[[i]][,1], 
-    #              density = model_data$res$marginals.fixed[[i]][,2], 
-    #              beta = beta_names[i])
-    # })
-    # df <- bind_rows(df_list)
-    beta_avg_temp <- model_data$res$marginals.fixed[[2]]
-    
-    coef_summary <- coef_summary %>%
-      rbind(model_data$fix_effect)
+    result <- tryCatch({
+      model_data <- readRDS(file)
+      fix_effect <- model_data$fix_effect
+      if (!is.data.frame(fix_effect) ||
+          !all(c("Factor", "Sig", "Estimate") %in% names(fix_effect))) {
+        stop("Missing or invalid fix_effect")
+      }
+      fix_effect
+    }, error = function(e) {
+      failed <<- TRUE
+      if (is.null(on_error)) warning(file, ": ", conditionMessage(e)) else on_error(file, e)
+      NULL
+    })
+    coef_summary <- dplyr::bind_rows(coef_summary, result)
   }
-  
+  if (!nrow(coef_summary)) return(coef_summary)
   coef_summary <- coef_summary %>%
     mutate(SigAlpha = ifelse(Sig == "*", 1, 0.2)) %>%
     mutate(Color = ifelse(Estimate >0, "#0D0887FF" , "#FCA636FF"))
-  write_rds(coef_summary, paste0(r_output_dir, phe_type, "_summary.rds"))
+  if (!failed && !file.exists(summary_path)) write_rds(coef_summary, summary_path)
+  return(coef_summary)
 }
 
-for (city in cities[51]) {  #, 51
+for (city in cities) {  #, 51
   message(paste0("Processing city: ", city))
-  r_output_dir <- paste0("~/phenology-urban/data/proc/model_output/final_models_clean_outlier/inla_sensitive/spatial_spde/", city, "/canonicalname/")
-  for (phe_type in c("EOS_06", "EOS_04")){
+  r_output_dir <- paste0("~/phenology-urban/data/proc/model_output/final_models_clean_outlier/inla_pre60/spatial_spde/", city, "/canonicalname/")
+  for (phe_type in c("SOS", "EOS")){
     prepare_coef_summary(r_output_dir, phe_type)
   }
 }
