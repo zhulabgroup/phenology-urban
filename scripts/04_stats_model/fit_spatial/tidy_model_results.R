@@ -4,6 +4,11 @@ prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL){
   files <- list.files(r_output_dir, pattern = pattern, full.names = TRUE)
   coef_summary <- data.frame()
   failed <- FALSE
+  summary_path <- file.path(r_output_dir, paste0(phe_type, "_summary.rds"))
+  if (file.exists(summary_path)){
+    message(paste0("Existing: ", summary_path))
+    return(NULL)
+  }
   # for one genus
   for (file in files) {
     message(paste0("Processing file: ", file))
@@ -26,7 +31,6 @@ prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL){
   coef_summary <- coef_summary %>%
     mutate(SigAlpha = ifelse(Sig == "*", 1, 0.2)) %>%
     mutate(Color = ifelse(Estimate >0, "#0D0887FF" , "#FCA636FF"))
-  summary_path <- file.path(r_output_dir, paste0(phe_type, "_summary.rds"))
   if (!failed && !file.exists(summary_path)) write_rds(coef_summary, summary_path)
   return(coef_summary)
 }
