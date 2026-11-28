@@ -297,11 +297,6 @@ This section summarizes all the coefficients obtained from the spatial models fo
 ```{r input-coef}
 source(here("scripts/04_stats_model/summarize-spatial-coef.R"))
 df_coef <- summarize_spatial_coef(model_type = "inla")
-
-for (model_type_sen in c("inla_early_season", "inla_later_season", "inla_pre30", "inla_pre60")){
-  message(paste0("Reading: ", model_type_sen))
-  summarize_spatial_coef(model_type = model_type_sen)
-}
 ```
 
 ```{r}
@@ -462,3 +457,85 @@ fig_plot <- plot_validation_ps_npn()
 fig_plot
 # ggsave("~/phenology-urban/temp/figure/fig-supp-pdf/validate_ps_npn.pdf", fig_plot, width = 14.5, height = 11.5, dpi = 500)
 ```
+
+## Different preseason windows
+
+
+```{r}
+#| label: fig-coef
+#| include: true
+#| fig-width: 12
+#| fig-height: 10
+#| fig-cap: "Phenological associations with fine-scale intra-city temperature variation across species and cities."
+#| warning: false
+#| eval: true
+coef_inla_early_season <- summarize_spatial_coef(model_type = "inla_early_season")
+coef_inla_later_season <- summarize_spatial_coef(model_type = "inla_later_season")
+coef_inla_pre60 <- summarize_spatial_coef(model_type = "inla_pre60")
+
+source(here("scripts/05_plotting/plot_city_coef_distribute.R"))
+p_all_coef <- plot_city_coef(
+  coef_summary_all = coef_inla_pre60 |>
+    mutate(species = gsub("_", " ", species)),
+  level = "species",
+  city_order_bio = "bio1"
+)
+p_effect_hist <- plot_hist_effect_type(coef_inla_pre60)
+
+p_all_coef_with_hist<- p_all_coef + p_effect_hist +
+  plot_layout(
+    widths = c(3, 1)
+  )
+
+p_all_coef_with_hist
+
+all_coef <- df_coef |>
+  select(Factor, Estimate_inla = Estimate, phe_type, city) |>
+  left_join(coef_inla_early_season |> select(Factor, Estimate_inla_early_season = Estimate, phe_type, city),
+            by = c("Factor", "phe_type", "city"))|>
+  left_join(coef_inla_later_season |> select(Factor, Estimate_inla_later_season = Estimate, phe_type, city),
+            by = c("Factor", "phe_type", "city"))|>
+  left_join(coef_inla_pre60 |> select(Factor, Estimate_inla_pre60 = Estimate, phe_type, city),
+            by = c("Factor", "phe_type", "city"))|>
+  pivot_longer(
+    cols = c(
+      Estimate_inla_early_season, Estimate_inla_later_season, Estimate_inla_pre60
+    ),
+    names_to = "model",
+    values_to = "estimate_compare"
+  ) |>
+  filter(is.finite(Estimate_inla), is.finite(estimate_compare)) |>
+  mutate(
+    model = factor(
+      model,
+      levels = c( "Estimate_inla_early_season", "Estimate_inla_later_season",  "Estimate_inla_pre60"
+      ),
+      labels = c("Early season", "Later season", "Pre60")
+    )
+  )
+
+ggplot(all_coef, aes(x = Estimate_inla, y = estimate_compare)) +
+  geom_point(alpha = 0.05, size = 0.6, color = "lightblue") +
+  stat_summary_bin(
+    bins = 40,
+    fun = median,
+    geom = "point",
+    color = "darkblue",
+    size = 1
+  ) + 
+  geom_smooth(method = "lm", se = FALSE, linewidth = 0.7) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey50") +
+  geom_rug(sides = "bl", alpha = 0.08, color = "lightblue") +
+  facet_wrap(~ model, ncol = 3) +
+  coord_equal() +
+  labs(
+    x = "Estimate_inla",
+    y = "Alternative estimates"
+  ) +
+  theme_bw()
+
+ggplot(all_coef) +
+  geom_point(aes(x = Estimate_inla, y = Estimate_inla_early_season), alpha=0.2)
+```
+```
+

@@ -26,7 +26,7 @@ city_feature <- read_rds(here("data/input/tree_list/summary/city_feature.rds")) 
 ### Coefficients results
 summarize_spatial_coef <- function(model_type = "inla"){
   save_summary_path <- paste0(here("data/output/spatial_coef_summary_"), model_type, ".rds")
-  phe_types <- c("SOS", "EOS")s
+  phe_types <- c("SOS", "EOS")
   if (model_type %in% c("inla", "inla_early_season", "inla_later_season", "inla_pre30", "inla_pre60")) {
     model_dir <- here("data/intermediate/spatial/", model_type, "spatial_spde/")
   } else if (model_type == "mcmc") {
@@ -96,9 +96,8 @@ summarize_spatial_coef <- function(model_type = "inla"){
     }
     errors <- dplyr::bind_rows(read_errors)
     if (nrow(errors) > 0) {
-      error_path <- tempfile(paste0("spatial_coef_summary_", model_type, "_errors_"),
-                             tmpdir = dirname(save_summary_path), fileext = ".csv")
-      readr::write_csv(errors, error_path)
+      error_path <- paste0(here("data/output/spatial_coef_summary_"), model_type, "_errors.rds")
+      write_rds(errors, error_path)
       warning(nrow(errors), " coefficient read error(s); details saved to ", error_path)
     }
     if (!nrow(coef_summary_all)) {
@@ -118,7 +117,7 @@ summarize_spatial_coef <- function(model_type = "inla"){
                   select(-city_label) |>
                   st_drop_geometry(), 
                 by = "city")
-    if (!nrow(errors)) write_rds(coef_city_species, save_summary_path)
+    write_rds(coef_city_species, save_summary_path)
     attr(coef_city_species, "read_errors") <- errors
   }
   return(coef_city_species)
