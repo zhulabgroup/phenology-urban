@@ -23,8 +23,8 @@ PHE_TYPE       <- "SOS"         # Confirm the actual SOS label
 SPECIES        <- "Acer saccharinum"
 FITTING_TYPE   <- "doy"            # "doy", "start", or "end"
 
-# Use "batch_moran" for every saved city-species model.
-RUN_STAGE      <- "batch_moran"    # "spatial", "linearity", "both", "batch_moran"
+# Use "batch_linearity" to run Stage 2 for every saved city-species model.
+RUN_STAGE      <- "batch_moran"    # "spatial", "linearity", "both", "batch_moran", "batch_linearity"
 LINEARITY_WITH_SPDE <- TRUE
 
 # Leave blank to autodetect only when EXACTLY ONE column has the prefix.
@@ -181,11 +181,11 @@ build_spde <- function(dat, original_fit) {
   if (nrow(A) != nrow(dat)) {
     stop("Projection matrix rows do not match diagnostic observations")
   }
-  if (any(rowSums(A) == 0)) {
+  if (any(Matrix::rowSums(A) == 0)) {
     stop("Some diagnostic coordinates fall outside the saved model mesh")
   }
   s_index <- INLA::inla.spde.make.index(name="spatial.field", n.spde=spde$n.spde)
-  say("Reusing original mesh/SPDE from ", MODEL_RDS,
+  say("Reusing original mesh/SPDE from ", original_fit$species,
       " (mesh nodes: ", mesh$n, ")")
   list(mesh=mesh,spde=spde,A=A,s_index=s_index)
 }
@@ -362,7 +362,9 @@ save_stage1_tables <- function(moran, model_comparison, result_dir=RESULT_DIR) {
 }
 
 run_batch_moran <- function(model_root=MODEL_ROOT, source=SOURCE_NAME,
-                            model_files=NULL) {
+                            model_files=NULL, analysis=c("moran", "linearity"),
+                            core=c(.10, .90)) {
+  analysis <- match.arg(analysis)
   if (!exists("prepare_data", mode="function", inherits=TRUE)) {
     stop("Source prepare_model_input.R first so prepare_data() is available")
   }
@@ -423,7 +425,11 @@ run_batch_moran <- function(model_root=MODEL_ROOT, source=SOURCE_NAME,
         stop("Saved spatial predictions do not match prepared observations")
       }
 
-      stage1(dat, original_fit, city, species, phe_type, model_path)
+      if (analysis == "moran") {
+        stage1(dat, original_fit, city, species, phe_type, model_path)
+      } else {
+        stage2(dat, original_fit, city, species, phe_type, model_path, core=core)
+      }
     }, error=function(e) {
       error_count <<- error_count + 1L
       error_list[[error_count]] <<- data.frame(
@@ -442,13 +448,27 @@ run_batch_moran <- function(model_root=MODEL_ROOT, source=SOURCE_NAME,
   }
 
   valid_results <- Filter(Negate(is.null), result_list)
+  errors <- if (length(error_list)) do.call(rbind, error_list) else data.frame(
+    city=character(), species=character(), phe_type=character(),
+    model_file=character(), error=character()
+  )
+  if (analysis == "linearity") {
+    results <- if (length(valid_results)) do.call(rbind, valid_results) else data.frame()
+    dir.create(RESULT_DIR, recursive=TRUE, showWarnings=FALSE)
+    utils::write.csv(results, file.path(RESULT_DIR, "stage2_linearity_derivatives.csv"),
+                     row.names=FALSE)
+    utils::write.csv(errors, file.path(RESULT_DIR, "stage2_linearity_errors.csv"),
+                     row.names=FALSE)
+    say("Stage 2 successful combinations: ", nrow(results),
+        "; failed combinations: ", nrow(errors))
+    return(list(results=results, errors=errors))
+  }
   moran_results <- if (length(valid_results)) {
     do.call(rbind, lapply(valid_results, `[[`, "moran"))
   } else data.frame()
   model_comparison <- if (length(valid_results)) {
     do.call(rbind, lapply(valid_results, `[[`, "model_comparison"))
   } else data.frame()
-  errors <- if (length(error_list)) do.call(rbind, error_list) else data.frame()
   save_stage1_tables(moran_results, model_comparison)
   say("Stage 1 tables saved: ", RESULT_DIR)
   say("Successful combinations: ", nrow(model_comparison),
@@ -499,118 +519,66 @@ stage1 <- function(dat, original_fit, city=CITY, species=SPECIES,
   list(moran=moran, model_comparison=model_comparison)
 }
 
-stage2 <- function(dat, original_fit) {
-  say("--- STAGE 2: temperature linearity under CHOSEN spatial structure ---")
-  linear <- if (LINEARITY_WITH_SPDE) {
-    saved_spatial_fit(dat, original_fit)
-  } else {
-    fit_inla(dat, spatial=FALSE)
-  }
-  spatial_geo <- if (LINEARITY_WITH_SPDE) build_spde(dat, original_fit) else NULL
-  basis <- splines::ns(dat$temp,df=SPLINE_DF)
-  spline_fit <- fit_inla(dat,geo=spatial_geo,spatial=LINEARITY_WITH_SPDE,
-                          nonlinear=TRUE,basis=basis)
-  beta <- linear$beta_temp
-  coef_name <- paste0("ns",seq_len(ncol(basis)))
-  coef <- as.numeric(spline_fit$res$summary.fixed[coef_name,"mean"])
-  if (any(!is.finite(coef))) stop("Nonfinite spline coefficients")
-  T0 <- as.numeric(stats::median(dat$temp))
-  temps <- sort(unique(c(seq(as.numeric(stats::quantile(dat$temp,.05)),
-                             as.numeric(stats::quantile(dat$temp,.95)),length.out=201L),T0)))
-  make_basis <- function(t) as.matrix(stats::predict(basis,newx=as.numeric(t)))
-  # All curves are TEMPERATURE-ONLY partial effects, centered at T0;
-  # spatial and year terms are held constant and cancel in contrasts.
-  E0 <- as.numeric(make_basis(T0) %*% coef)
-  E <- as.numeric(make_basis(temps) %*% coef) - E0
-  h <- max(1e-4, diff(range(dat$temp))*1e-4)
-  deriv <- as.numeric((make_basis(temps+h)-make_basis(temps-h))%*%coef)/(2*h)
-  deriv_T0 <- as.numeric((make_basis(T0+h)-make_basis(T0-h))%*%coef)/(2*h)
-  dat_effect <- as.numeric(make_basis(dat$temp)%*%coef)-E0
-  linear_effect <- beta*(dat$temp-T0)
-  metrics <- data.frame(model=c("Linear","Natural_spline"),
-    spatial=LINEARITY_WITH_SPDE,n=nrow(dat),WAIC=c(linear$waic,spline_fit$waic),
-    DIC=c(linear$dic,spline_fit$dic),
-    in_sample_RMSE=c(sqrt(mean(linear$residual^2)),sqrt(mean(spline_fit$residual^2))))
-  # write_csv(metrics,"02_linearity_model_comparison.csv")
-  contrasts <- data.frame(
-    reference_temperature=T0, OLS_slope=beta,
-    spline_derivative_at_median=deriv_T0,
-    absolute_slope_difference_at_median=abs(deriv_T0-beta),
-    RMSE_partial_effect_difference_days=sqrt(mean((dat_effect-linear_effect)^2)),
-    RMSE_derivative_difference_days_per_C=sqrt(mean((
-      as.numeric((make_basis(dat$temp+h)-make_basis(dat$temp-h))%*%coef)/(2*h)-beta)^2)),
-    delta_WAIC_linear_minus_spline=linear$waic-spline_fit$waic)
-  # write_csv(contrasts,"02_linearity_key_metrics.csv")
-  curve <- data.frame(temp_C=temps,linear_effect_days=beta*(temps-T0),
-                      spline_effect_days=E, spline_Taylor_at_T0_days=deriv_T0*(temps-T0),
-                      spline_derivative_days_per_C=deriv,
-                      linear_slope_days_per_C=beta)
-  # write_csv(curve,"02_temperature_effect_and_derivative.csv")
+stage2 <- function(dat, original_fit, city=CITY, species=SPECIES,
+                   phe_type=PHE_TYPE, model_path=MODEL_RDS, core=c(.10, .90)) {
+  say('--- STAGE 2: INLA-SPDE derivative sensitivity ---')
+  if (length(core) != 2L || any(!is.finite(core)) || core[1] < 0 ||
+      core[2] > 1 || core[1] >= core[2]) stop('core must be like c(.10, .90)')
 
-  curves_long <- rbind(
-    data.frame(temp_C=temps,response=curve$linear_effect_days,model="Linear"),
-    data.frame(temp_C=temps,response=curve$spline_effect_days,model="Natural spline"),
-    data.frame(temp_C=temps,response=curve$spline_Taylor_at_T0_days,model="Spline tangent at median T"))
-  p1 <- ggplot(curves_long,aes(temp_C,response,color=model))+
-    geom_hline(yintercept=0,color="grey75")+geom_vline(xintercept=T0,linetype="dotted")+
-    geom_line(linewidth=1)+theme_bw()+
-    labs(title=paste(CITY,SPECIES,"temperature partial response"),
-         subtitle=paste("Same",if(LINEARITY_WITH_SPDE)"INLA-SPDE" else "non-spatial INLA",
-                        "structure; curves centered at median temperature"),
-         x="Observed winter temperature (°C)",y="Effect on SOS relative to median T (days)")
-  # save_plot(p1,"02_partial_temperature_response.png")
-  p2 <- ggplot(curve,aes(x=temp_C,y=spline_derivative_days_per_C))+
-    geom_hline(yintercept=beta,linetype="dashed",color="#3569b0",linewidth=.9)+
-    geom_line(linewidth=1,color="black")+
-    geom_vline(xintercept=T0,linetype="dotted")+
-    theme_bw()+labs(title="Conditional temperature derivative vs. linear slope",
-                    subtitle="Posterior-mean functions; bands NOT estimated in this script",
-                    x="Winter temperature (°C)",y="Sensitivity (days / °C)")
-  # save_plot(p2,"02_spline_derivative_vs_linear_slope.png")
+  geo <- build_spde(dat, original_fit)
+  linear <- saved_spatial_fit(dat, original_fit)
+  beta <- as.numeric(linear$beta_temp)
+  if (length(beta) != 1L || !is.finite(beta)) stop('Invalid cached linear slope')
+  if (is.null(geo$spde) || is.null(geo$A)) stop('Stage 1 cache lacks SPDE information')
 
-  dd <- rbind(data.frame(temp=dat$temp, fitted=linear$fitted,residual=linear$residual,model="Linear"),
-              data.frame(temp=dat$temp, fitted=spline_fit$fitted,residual=spline_fit$residual,model="Natural spline"))
-  p3 <- ggplot(dd,aes(temp,residual))+
-    geom_point(alpha=.13,size=.35)+
-    geom_smooth(method="loess",se=FALSE,color="#3569b0",linewidth=.9)+
-    geom_hline(yintercept=0,linetype="dashed")+
-    facet_wrap(~model)+theme_bw()+
-    labs(title="Residuals along the temperature gradient",x="Winter temperature (°C)",y="Residual (days)")
-  # save_plot(p3,"02_residuals_vs_temperature.png")
-  p4 <- ggplot(dd,aes(fitted,residual))+
-    geom_point(alpha=.12,size=.35)+
-    geom_smooth(method="loess",se=FALSE,color="#3569b0",linewidth=.9)+
-    geom_hline(yintercept=0,linetype="dashed")+
-    facet_wrap(~model)+theme_bw()+
-    labs(title="Residuals versus fitted SOS",x="Fitted SOS (DOY)",y="Residual (days)")
-  # save_plot(p4,"02_residuals_vs_fitted.png")
-  qq <- do.call(rbind,lapply(split(dd,dd$model),function(d) {
-    d <- d[order(d$residual),,drop=FALSE]
-    data.frame(theoretical=stats::qnorm(stats::ppoints(nrow(d))),
-               residual=d$residual,model=d$model[1])
-  }))
-  p5 <- ggplot(qq,aes(theoretical,residual))+geom_point(size=.5,alpha=.3)+
-    geom_qq_line(aes(sample=residual),color="grey35")+
-    facet_wrap(~model)+theme_bw()+
-    labs(title="Residual Q–Q",x="Theoretical quantiles",y="Residual quantiles")
-  # save_plot(p5,"02_residual_QQ.png")
-  moran <- rbind(moran_by_year(dat,linear$residual,"Linear"),
-                 moran_by_year(dat,spline_fit$residual,"Natural_spline"))
-  # write_csv(moran,"02_moran_linear_vs_spline.csv")
-  # write_csv(data.frame(obs_id=dat$obs_id,year=as.character(dat$year),
-  #                      x=dat$x,z=dat$z,temp=dat$temp,y=dat$y,
-  #                      fitted_linear=linear$fitted,residual_linear=linear$residual,
-  #                      fitted_spline=spline_fit$fitted,residual_spline=spline_fit$residual),
-  #           "02_linearity_residuals_matched.csv")
-  # saveRDS(list(linear=linear,spline=spline_fit,basis=basis,
-  #              spatial=LINEARITY_WITH_SPDE),
-  #         file.path(OUT_DIR,"stage2_linearity_models.rds"),compress="xz")
-  say("Temperature linearity: WAIC(linear) = ",round(linear$waic,2),
-      "; WAIC(spline) = ",round(spline_fit$waic,2))
-  say("beta_linear = ",signif(beta,4),
-      "; derivative_spline(T0) = ",signif(deriv_T0,4)," days/°C")
-  say("Linearity diagnostics complete; output files were not written.")
-  invisible(TRUE)
+  # Natural cubic spline has fixed, manageable complexity.
+  basis <- splines::ns(dat$temp, df = SPLINE_DF)
+  spline_fit <- fit_inla(dat, geo = geo, spatial = TRUE,
+                         nonlinear = TRUE, basis = basis)
+  coef_names <- paste0('ns', seq_len(ncol(basis)))
+  b <- as.numeric(spline_fit$res$summary.fixed[coef_names, 'mean'])
+  if (length(b) != ncol(basis) || any(!is.finite(b)))
+    stop('Failed to extract posterior mean spline coefficients')
+
+  # Use the REAL observed temperature distribution; no evenly spaced grid.
+  q <- unname(stats::quantile(dat$temp, probs = core, na.rm = TRUE))
+  central_temp <- dat$temp[dat$temp >= q[1] & dat$temp <= q[2]]
+  x <- vapply(seq_along(central_temp), function(i) as.double(central_temp[[i]]), numeric(1L))
+  if (length(x) < 10L || diff(q) <= 0) stop('Too little central temperature variation')
+  h <- max(1e-4, diff(range(dat$temp)) * 1e-4)
+  basis_at <- function(t) as.matrix(stats::predict(basis, newx = as.numeric(t)))
+  dB <- (basis_at(x + h) - basis_at(x - h)) / (2 * h)
+  deriv <- as.numeric(dB %*% b)
+  if (any(!is.finite(deriv))) stop('Nonfinite spline derivatives')
+
+  # Posterior-mean curve derivative evaluated at all central OBSERVATIONS.
+  # Repeated temperatures receive the natural observation-frequency weight.
+  diff <- deriv - beta
+  t0 <- stats::median(dat$temp)
+  dB0 <- (basis_at(t0 + h) - basis_at(t0 - h)) / (2 * h)
+  deriv0 <- as.numeric(dB0 %*% b)
+  same_sign <- if (abs(beta) < 1e-8) NA_real_ else mean(deriv * beta > 0)
+  r <- data.frame(
+    city = city, species = species, phe_type = phe_type, model_file = model_path,
+    model = 'Linear_vs_natural_spline_with_Matern_INLA_SPDE',
+    n = nrow(dat), n_core = length(x),
+    core_lower_quantile = core[1], core_upper_quantile = core[2],
+    temp_core_lower = q[1], temp_core_upper = q[2],
+    beta_linear = beta,
+    derivative_mean = mean(deriv),
+    derivative_median = stats::median(deriv),
+    derivative_at_median_temp = deriv0,
+    derivative_sd = stats::sd(deriv),
+    derivative_RMSE = sqrt(mean(diff^2)),
+    derivative_MAE = mean(abs(diff)),
+    same_direction_fraction = same_sign,
+    spline_year_re_prior = 'loggamma(1, 5e-5)',
+    WAIC_linear = linear$waic,
+    WAIC_spline = spline_fit$waic,
+    delta_WAIC_linear_minus_spline = linear$waic - spline_fit$waic,
+    check.names = FALSE
+  )
+  r
 }
 
 # =========== RUN  =========================================
@@ -621,6 +589,10 @@ if (RUN_STAGE == "batch_moran") {
   moran_all_city_species <- batch_moran$moran
   model_fit_comparison_all_city_species <- batch_moran$model_comparison
   moran_batch_errors <- batch_moran$errors
+} else if (RUN_STAGE == "batch_linearity") {
+  batch_linearity <- run_batch_moran(analysis="linearity")
+  linearity_all_city_species <- batch_linearity$results
+  linearity_batch_errors <- batch_linearity$errors
 } else if (RUN_STAGE %in% c("spatial","linearity","both")) {
   # Prepare the shared observations once; both stages use the saved spatial fit.
   if (!exists("model_input_all",inherits=TRUE)) {
@@ -638,8 +610,167 @@ if (RUN_STAGE == "batch_moran") {
     save_stage1_tables(moran_all_city_species,
                        model_fit_comparison_all_city_species)
   }
-  if (RUN_STAGE %in% c("linearity","both")) stage2(dat, original_fit)
+  if (RUN_STAGE %in% c("linearity","both")) {
+    stage2_result <- stage2(dat, original_fit)
+  }
 }
-if (!RUN_STAGE %in% c("spatial","linearity","both","batch_moran")) {
+if (!RUN_STAGE %in% c("spatial","linearity","both","batch_moran","batch_linearity")) {
   stop("Unknown RUN_STAGE value")
 }
+
+
+# =========== REPORT RESULTS =========================================
+
+# Stage 1: Spatial model results
+moran_results <- readr::read_csv(
+  file.path(RESULT_DIR, "stage1_moran_by_year.csv"), show_col_types = FALSE
+)
+model_comparison <- readr::read_csv(
+  file.path(RESULT_DIR, "stage1_model_fit_comparison.csv"), show_col_types = FALSE
+)
+
+alpha <- 0.05
+city_levels <- sort(unique(c(moran_results$city, model_comparison$city)))
+moran_results <- moran_results |>
+  dplyr::filter(phe_type %in% c("SOS", "EOS"), !is.na(city), !is.na(year)) |>
+  dplyr::mutate(
+    city = factor(city, levels = rev(city_levels)),
+    phe_type = factor(phe_type, levels = c("SOS", "EOS")),
+    year = factor(year, levels = sort(unique(year)))
+  )
+model_comparison <- model_comparison |>
+  dplyr::filter(phe_type %in% c("SOS", "EOS"), !is.na(city)) |>
+  dplyr::mutate(
+    city = factor(city, levels = rev(city_levels)),
+    phe_type = factor(phe_type, levels = c("SOS", "EOS"))
+  )
+
+moran_pairs <- moran_results |>
+  dplyr::filter(is.finite(moran_nonspatial), is.finite(moran_spatial)) |>
+  dplyr::mutate(
+    nonspatial_q1 = quantile(moran_nonspatial, 0.25),
+    nonspatial_q3 = quantile(moran_nonspatial, 0.75),
+    spatial_q1 = quantile(moran_spatial, 0.25),
+    spatial_q3 = quantile(moran_spatial, 0.75),
+    .by = c(phe_type, year)
+  ) |>
+  dplyr::filter(
+    dplyr::between(moran_nonspatial,
+                   nonspatial_q1 - 1.5 * (nonspatial_q3 - nonspatial_q1),
+                   nonspatial_q3 + 1.5 * (nonspatial_q3 - nonspatial_q1)),
+    dplyr::between(moran_spatial,
+                   spatial_q1 - 1.5 * (spatial_q3 - spatial_q1),
+                   spatial_q3 + 1.5 * (spatial_q3 - spatial_q1))
+  )
+
+moran_long <- moran_pairs |>
+  tidyr::pivot_longer(
+    cols = c(moran_nonspatial, moran_spatial),
+    names_to = "model", values_to = "moran_I"
+  ) |>
+  dplyr::mutate(model = factor(model, levels = c("moran_nonspatial", "moran_spatial"),
+                               labels = c("Without spatial term", "With spatial term")))
+
+moran_test_offset <- max(diff(range(moran_long$moran_I)), 0.01) * 0.06
+moran_paired_tests <- moran_pairs |>
+  dplyr::summarise(
+    n_pairs = dplyr::n(),
+    p_value = if (n_pairs >= 2L) {
+      tryCatch(stats::t.test(moran_nonspatial, moran_spatial, paired = TRUE)$p.value,
+               error = function(e) NA_real_)
+    } else NA_real_,
+    y = max(c(moran_nonspatial, moran_spatial)) + moran_test_offset,
+    .by = c(phe_type, year)
+  ) |>
+  dplyr::mutate(
+    significance = dplyr::case_when(
+      is.na(p_value) ~ "NA",
+      p_value < 0.001 ~ "***",
+      p_value < 0.01 ~ "**",
+      p_value < 0.05 ~ "*",
+      TRUE ~ "ns"
+    ),
+    year_position = as.numeric(year)
+  )
+
+p_moran_distribution <- ggplot(moran_long, aes(year, moran_I, fill = model)) +
+  geom_boxplot(aes(colour = model),
+               width = 0.6, position = position_dodge(width = 0.7), outlier.shape = NA) +
+  geom_text(data = moran_paired_tests,
+            aes(x = year, y = y, label = significance),
+            inherit.aes = FALSE, vjust = -0.3) +
+  facet_wrap(~ phe_type) +
+  scale_fill_manual(values = c("Without spatial term" = "#0072B2",
+                               "With spatial term" = "#E69F00")) +
+  scale_colour_manual(values = c("Without spatial term" = "#004A75",
+                                 "With spatial term" = "#996A00")) +
+  labs(x = "Year", y = "Residual Moran's I", fill = "Model", colour = "Model") +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.12))) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.title = element_text(size = 14),
+    strip.text = element_text(size = 14),
+    panel.background = element_rect(fill = "white", color = "black"),
+    panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    legend.background = element_rect(fill = NA, color = NA),
+    legend.key = element_blank(), strip.background = element_blank()
+  )
+
+fit_improvement <- model_comparison |>
+  dplyr::summarise(
+    n_waic = sum(is.finite(WAIC_spatial) & is.finite(WAIC_nonspatial)),
+    n_dic = sum(is.finite(DIC_spatial) & is.finite(DIC_nonspatial)),
+    prop_waic = if (n_waic > 0) {
+      sum(is.finite(WAIC_spatial) & is.finite(WAIC_nonspatial) &
+        WAIC_spatial < WAIC_nonspatial, na.rm = TRUE) / n_waic
+    } else NA_real_,
+    prop_dic = if (n_dic > 0) {
+      sum(is.finite(DIC_spatial) & is.finite(DIC_nonspatial) &
+        DIC_spatial < DIC_nonspatial, na.rm = TRUE) / n_dic
+    } else NA_real_,
+    .by = c(city, phe_type)
+  )
+
+fit_improvement_long <- fit_improvement |>
+  tidyr::pivot_longer(
+    cols = c(prop_waic, prop_dic),
+    names_to = "metric", values_to = "proportion"
+  ) |>
+  dplyr::mutate(
+    city = factor(as.character(city), levels = city_levels),
+    metric = dplyr::recode(metric, prop_waic = "WAIC", prop_dic = "DIC"),
+    row = factor(paste(phe_type, metric, sep = " - "),
+                 levels = rev(c("SOS - WAIC", "SOS - DIC", "EOS - WAIC", "EOS - DIC")))
+  )
+
+p_fit_improvement <- ggplot(
+  fit_improvement_long, aes(x = city, y = row, fill = proportion)
+) +
+  geom_tile(colour = "white", linewidth = 0.2) +
+  scale_x_discrete(labels = function(city) {
+    labels <- unname(city_label[city])
+    ifelse(is.na(labels), city, labels)
+  }) +
+  scale_fill_viridis_c(limits = c(0, 1), labels = scales::label_percent(),
+                       na.value = "grey90", name = "Proportion of spatial model\nwith lower WAIC or DIC") +
+  labs(x = NULL, y = "Metric") +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.title = element_text(size = 14),
+    axis.text.x = element_text(size= 8, angle = 90, hjust = 1, vjust = 0.5),
+    panel.background = element_rect(fill = "white", color = "black"),
+    panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    legend.background = element_rect(fill = NA, color = NA),
+    legend.text = element_text(angle = -45, vjust = -0.8),
+    legend.key = element_blank(), 
+    strip.background = element_blank()
+  )
+
+fig_spatial_valid <- (p_moran_distribution / p_fit_improvement) +
+  patchwork::plot_layout(heights = c(1, 0.7)) +
+  patchwork::plot_annotation(tag_levels = "a") &
+  theme(plot.tag = element_text(face = "bold"))
+
+ggsave("temp/figure/fig-supp-pdf/validate_spatial_term.pdf", fig_spatial_valid, width = 10, height = 8, dpi = 500)
