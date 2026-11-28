@@ -460,5 +460,5 @@ p1 + p2 +
 source(here("scripts/06_validation/validate_PS_NPN.R"))
 fig_plot <- plot_validation_ps_npn()
 fig_plot
-# ggsave("~/phenology-urban/temp/figure_supp/validate_ps_npn.png", p, width = 14.5, height = 11.5, dpi = 500)
+# ggsave("~/phenology-urban/temp/figure/fig-supp-pdf/validate_ps_npn.pdf", fig_plot, width = 14.5, height = 11.5, dpi = 500)
 ```
