@@ -1,10 +1,11 @@
 ################################## package loading ##################################
-pacman::p_load(coda, terra, nimble, spmodel, spBayes, foreach, doParallel, RANN)
+pacman::p_load(here, coda, terra, nimble, spmodel, spBayes, foreach, doParallel, RANN, sf, tidyverse)
 
 ################################## parameter loading ##################################
 source(here("scripts/04_stats_model/fit_spatial/prepare_model_input.R"))
 source(here("scripts/04_stats_model/fit_spatial/sensitive/alg_sp_freq.R"))
 source(here("scripts/04_stats_model/fit_spatial/sensitive/alg_spbayes_mat.R"))
+source(here("scripts/04_stats_model/fit_spatial/sensitive/alg_sp_inla_decompose.R"))
 source(here("scripts/04_stats_model/fit_spatial/inla/alg_sp_inla.R"))
 options(inla.call = "inla")
 library(INLA)
@@ -32,6 +33,20 @@ for (source_name in names(source_output_dirs)) {
       batch_status <- run_inla_species(model_input_all, r_output_dir, phe_type, city, n_cores = 1)
       print(batch_status)
     }
+  }
+}
+
+################################## run decompose model ##################################
+
+r_output_dir_decompose <- paste0(output_root, "inla_decompose/")
+if (!dir.exists(r_output_dir_decompose)) {
+  dir.create(r_output_dir_decompose, recursive = TRUE)
+}
+
+for (city in cities) {
+  for (phe_type in c("SOS", "EOS")) {
+    model_input_all <- prepare_data(city, source = "Grid", taxa_col= "canonicalname", phe_type = phe_type)
+    run_inla_species_M1(model_input_all, r_output_dir_decompose, phe_type, city, n_cores = 1)
   }
 }
 
