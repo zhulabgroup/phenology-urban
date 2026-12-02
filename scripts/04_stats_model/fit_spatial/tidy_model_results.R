@@ -44,7 +44,12 @@ prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL, decomp
       fix_effect
     }, error = function(e) {
       failed <<- TRUE
-      if (is.null(on_error)) warning(file, ": ", conditionMessage(e)) else on_error(file, e)
+      if (is.null(on_error)) {
+        warning(file, ": ", conditionMessage(e))
+      } else {
+        message("Failed file: ", file, ": ", conditionMessage(e))
+        on_error(file, e)
+      }
       NULL
     })
     coef_summary <- dplyr::bind_rows(coef_summary, result)
