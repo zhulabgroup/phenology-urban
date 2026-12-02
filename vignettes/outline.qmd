@@ -296,7 +296,7 @@ This section summarizes all the coefficients obtained from the spatial models fo
 
 ```{r input-coef}
 source(here("scripts/04_stats_model/summarize-spatial-coef.R"))
-df_coef <- summarize_spatial_coef(model_type = "inla")
+df_coef <- summarize_spatial_coef(model_type = "inla_decompose")
 ```
 
 ```{r}
@@ -382,6 +382,7 @@ species_example <- c(
   "Fraxinus pennsylvanica",
   "Tilia cordata"
 )
+
 source(here("scripts/05_plotting/plot_species_uni.R"))
 plot_SOS <- plot_species_uni(clim = "bio1", phe_type = "SOS", species_example, df_coef)
 plot_EOS <- plot_species_uni(clim = "bio12", phe_type = "EOS", species_example, df_coef)
@@ -422,8 +423,8 @@ source(here("scripts/04_stats_model/fit_pglmm.R"))
 pglmm_path <- here("data/output/pglmm_bioclimate_inla.rds")
 
 if (!file.exists(pglmm_path)) {
-  m_SOS <- fit_multi_pglmm("SOS", input_data = df_coef, city_feature, package = "phyr", prcp = "bio12", temp = "bio1", bootstrap = T)
-  m_EOS <- fit_multi_pglmm("EOS", input_data = df_coef, city_feature, package = "phyr", prcp = "bio12", temp = "bio1", bootstrap = T)
+  m_SOS <- fit_multi_pglmm("SOS", input_data = df_coef, package = "phyr", prcp = "bio12", temp = "bio1", bootstrap = T)
+  m_EOS <- fit_multi_pglmm("EOS", input_data = df_coef, package = "phyr", prcp = "bio12", temp = "bio1", bootstrap = T)
   model_list_multi <- list(m_SOS, m_EOS)
   write_rds(model_list_multi, pglmm_path)
 } else {
@@ -460,7 +461,6 @@ fig_plot
 
 ## Different preseason windows
 
-
 ```{r}
 #| label: fig-coef
 #| include: true
@@ -471,50 +471,79 @@ fig_plot
 #| eval: true
 coef_inla_early_season <- summarize_spatial_coef(model_type = "inla_early_season")
 coef_inla_later_season <- summarize_spatial_coef(model_type = "inla_later_season")
-coef_inla_pre60 <- summarize_spatial_coef(model_type = "inla_pre60")
+coef_inla_pre90 <- summarize_spatial_coef(model_type = "inla_pre90")
+# coef_inla_decompose <- summarize_spatial_coef(model_type = "inla_decompose") |>
+#   rename(sd = SD)
 
-source(here("scripts/05_plotting/plot_city_coef_distribute.R"))
-p_all_coef <- plot_city_coef(
-  coef_summary_all = coef_inla_pre60 |>
-    mutate(species = gsub("_", " ", species)),
-  level = "species",
-  city_order_bio = "bio1"
-)
-p_effect_hist <- plot_hist_effect_type(coef_inla_pre60)
-
-p_all_coef_with_hist<- p_all_coef + p_effect_hist +
-  plot_layout(
-    widths = c(3, 1)
-  )
-
-p_all_coef_with_hist
-
-all_coef <- df_coef |>
-  select(Factor, Estimate_inla = Estimate, phe_type, city) |>
-  left_join(coef_inla_early_season |> select(Factor, Estimate_inla_early_season = Estimate, phe_type, city),
-            by = c("Factor", "phe_type", "city"))|>
-  left_join(coef_inla_later_season |> select(Factor, Estimate_inla_later_season = Estimate, phe_type, city),
-            by = c("Factor", "phe_type", "city"))|>
-  left_join(coef_inla_pre60 |> select(Factor, Estimate_inla_pre60 = Estimate, phe_type, city),
-            by = c("Factor", "phe_type", "city"))|>
+all_coef_raw <- df_coef |>
+  select(Factor, Estimate_inla = Estimate, sd_inla = sd, phe_type, city) |>
+  left_join(coef_inla_early_season |> select(Factor, Estimate_inla_early_season = Estimate, sd_inla_early_season = sd, phe_type, city),
+            by = c("Factor", "phe_type", "city")) |>
+  left_join(coef_inla_later_season |> select(Factor, Estimate_inla_later_season = Estimate, sd_inla_later_season = sd, phe_type, city),
+            by = c("Factor", "phe_type", "city")) |>
+  left_join(coef_inla_pre90 |> select(Factor, Estimate_inla_pre90 = Estimate, sd_inla_pre90 = sd, phe_type, city),
+            by = c("Factor", "phe_type", "city")) |>
+  left_join(coef_inla_decompose |> select(Factor, Estimate_inla_decompose = Estimate, sd_inla_decompose = sd, phe_type, city),
+            by = c("Factor", "phe_type", "city")) |>
   pivot_longer(
     cols = c(
-      Estimate_inla_early_season, Estimate_inla_later_season, Estimate_inla_pre60
+      Estimate_inla_early_season, sd_inla_early_season,
+      Estimate_inla_later_season, sd_inla_later_season,
+      Estimate_inla_pre90, sd_inla_pre90
     ),
-    names_to = "model",
-    values_to = "estimate_compare"
+    names_to = c(".value", "model"),
+    names_pattern = "^(Estimate|sd)_inla_(.+)$"
   ) |>
+  rename(estimate_compare = Estimate, sd_compare = sd) |>
   filter(is.finite(Estimate_inla), is.finite(estimate_compare)) |>
   mutate(
     model = factor(
       model,
-      levels = c( "Estimate_inla_early_season", "Estimate_inla_later_season",  "Estimate_inla_pre60"
-      ),
-      labels = c("Early season", "Later season", "Pre60")
+      levels = c("early_season", "later_season", "pre90"),
+      labels = c("Early season", "Later season", "Adaptive 90-day preseason")
     )
   )
 
-ggplot(all_coef, aes(x = Estimate_inla, y = estimate_compare)) +
+
+sensitive_slopes <- all_coef_raw |>
+  dplyr::filter(
+    is.finite(Estimate_inla),
+    is.finite(estimate_compare),
+    is.finite(sd_inla),
+    is.finite(sd_compare)
+  ) |>
+  dplyr::summarise(
+    slope = if (dplyr::n() >= 2 && stats::sd(Estimate_inla) > 0) {
+      deming::deming(
+        estimate_compare ~ Estimate_inla,
+        xstd = sd_inla,
+        ystd = sd_compare
+      )$coefficient[2]
+    } else {
+      NA_real_
+    },
+    intercept = if (dplyr::n() >= 2 && stats::sd(Estimate_inla) > 0) {
+      deming::deming(
+        estimate_compare ~ Estimate_inla,
+        xstd = sd_inla,
+        ystd = sd_compare
+      )$coefficient[1]
+    } else {
+      NA_real_
+    },
+    .by = c(model, phe_type)
+  ) |>
+  dplyr::mutate(
+    label = paste0("y = ", round(slope, 2), "x ", round(intercept, 2))
+  )
+
+panel_tags <- tidyr::crossing(
+  phe_type = unique(all_coef_raw$phe_type),
+  model = unique(all_coef_raw$model)
+) |>
+  dplyr::mutate(tag = paste0(" ", letters[dplyr::row_number()]))
+
+fig_sensitive_window <- ggplot(all_coef_raw, aes(x = Estimate_inla, y = estimate_compare)) +
   geom_point(alpha = 0.05, size = 0.6, color = "lightblue") +
   stat_summary_bin(
     bins = 40,
@@ -523,19 +552,49 @@ ggplot(all_coef, aes(x = Estimate_inla, y = estimate_compare)) +
     color = "darkblue",
     size = 1
   ) + 
-  geom_smooth(method = "lm", se = FALSE, linewidth = 0.7) +
+  geom_abline(
+    data = sensitive_slopes,
+    aes(intercept = intercept, slope = slope),
+    inherit.aes = FALSE,
+    linewidth = 0.7,
+    color = "steelblue"
+  ) +
   geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey50") +
   geom_rug(sides = "bl", alpha = 0.08, color = "lightblue") +
-  facet_wrap(~ model, ncol = 3) +
-  coord_equal() +
-  labs(
-    x = "Estimate_inla",
-    y = "Alternative estimates"
+  geom_text(
+    data = panel_tags,
+    aes(x = -Inf, y = Inf, label = tag),
+    inherit.aes = FALSE,
+    hjust = -0.1,
+    vjust = 1.2,
+    fontface = "bold",
+    size = 4
   ) +
-  theme_bw()
-
-ggplot(all_coef) +
-  geom_point(aes(x = Estimate_inla, y = Estimate_inla_early_season), alpha=0.2)
-```
+  geom_text(
+    data = sensitive_slopes,
+    aes(x = -Inf, y = Inf, label = label),
+    inherit.aes = FALSE,
+    hjust = -0.1,
+    vjust = 3.2,
+    size = 3.5
+  ) +
+  facet_grid(phe_type ~ model, scales = "free") +
+  # coord_equal() +
+  labs(
+    x = expression("Original" ~ beta[T] ~ "estimates in the main text"),
+    y = expression("Alternative" ~ beta[T] ~ "estimates using different season definitions")
+  ) +
+  theme_bw(base_size = 14) +
+  theme(
+    axis.title = element_text(size = 16),
+    strip.text = element_text(size = 15),
+    panel.background = element_rect(fill = "white", color = "black"),
+    panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+    legend.position = c(0.80, 0.2),
+    legend.background = element_rect(fill = NA, color = NA),
+    legend.key = element_blank(), strip.background = element_blank()
+  )
+ggsave("~/phenology-urban/temp/figure/fig-supp-pdf/fig-sensitive-window.pdf", fig_sensitive_window, width = 9.5, height = 6.5, dpi = 500)
+ggsave("~/phenology-urban/temp/figure/figure_supp/fig-sensitive-window.png", fig_sensitive_window, width = 9.5, height = 6.5, dpi = 500)
 ```
 

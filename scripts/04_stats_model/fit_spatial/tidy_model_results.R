@@ -1,10 +1,10 @@
 ####################### INLA model results tidy #######################
-prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL){
+prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL, decompose = FALSE){
   pattern = paste0(phe_type,"\\.rds$")
   files <- list.files(r_output_dir, pattern = pattern, full.names = TRUE)
   coef_summary <- data.frame()
   failed <- FALSE
-  summary_path <- file.path(r_output_dir, paste0(phe_type, "_summary.rds"))
+  summary_path <- file.path(r_output_dir, paste0(phe_type, if (decompose) "_decompose_summary.rds" else "_summary.rds"))
   if (file.exists(summary_path)){
     message(paste0("Existing: ", summary_path))
     return(NULL)
@@ -18,6 +18,28 @@ prepare_coef_summary <- function(r_output_dir, phe_type, on_error = NULL){
       if (!is.data.frame(fix_effect) ||
           !all(c("Factor", "Sig", "Estimate") %in% names(fix_effect))) {
         stop("Missing or invalid fix_effect")
+      }
+      if (decompose) {
+        spatial <- model_data$fix_effect_spatial
+        temporal <- model_data$fix_effect_temporal
+        required <- c("Factor", "Estimate", "SD", "Lower", "Upper", "Sig")
+        if (!is.data.frame(spatial) || !is.data.frame(temporal) ||
+            !all(required %in% names(spatial)) || !all(required %in% names(temporal)) ||
+            anyDuplicated(fix_effect$Factor) || anyDuplicated(spatial$Factor) ||
+            anyDuplicated(temporal$Factor) ||
+            !setequal(fix_effect$Factor, spatial$Factor) ||
+            !setequal(spatial$Factor, temporal$Factor)) {
+          stop("Missing, invalid, or mismatched spatial and temporal fixed effects")
+        }
+        spatial <- spatial |>
+          dplyr::select(dplyr::all_of(required)) |>
+          dplyr::rename_with(~ paste0(.x, "_spatial"), -Factor)
+        temporal <- temporal |>
+          dplyr::select(dplyr::all_of(required)) |>
+          dplyr::rename_with(~ paste0(.x, "_temporal"), -Factor)
+        fix_effect <- fix_effect |>
+          dplyr::left_join(spatial, by = "Factor") |>
+          dplyr::left_join(temporal, by = "Factor")
       }
       fix_effect
     }, error = function(e) {

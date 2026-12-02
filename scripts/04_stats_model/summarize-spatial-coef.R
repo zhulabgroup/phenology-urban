@@ -25,9 +25,10 @@ city_feature <- read_rds(here("data/input/tree_list/summary/city_feature.rds")) 
 
 ### Coefficients results
 summarize_spatial_coef <- function(model_type = "inla"){
-  save_summary_path <- paste0(here("data/output/spatial_coef_summary_"), model_type, ".rds")
+  save_summary_path <- paste0(here("data/output/spatial_coef_summary_"), model_type,
+                              if (model_type == "inla_decompose") "_effects" else "", ".rds")
   phe_types <- c("SOS", "EOS")
-  if (model_type %in% c("inla", "inla_early_season", "inla_later_season", "inla_pre30", "inla_pre60")) {
+  if (model_type %in% c("inla", "inla_early_season", "inla_later_season", "inla_pre30", "inla_pre60", "inla_pre90", "inla_decompose")) {
     model_dir <- here("data/intermediate/spatial/", model_type, "spatial_spde/")
   } else if (model_type == "mcmc") {
     model_dir <- here("data/intermediate/spatial/mcmc/spatial_mat/")
@@ -49,7 +50,8 @@ summarize_spatial_coef <- function(model_type = "inla"){
     for (city in cities) {
       r_output_dir <- paste0(model_dir, city, "/canonicalname/")
       for (phe_type in phe_types) {
-        file_path <- file.path(r_output_dir, paste0(phe_type, "_summary.rds"))
+        file_path <- file.path(r_output_dir, paste0(phe_type,
+          if (model_type == "inla_decompose") "_decompose_summary.rds" else "_summary.rds"))
         record_error <- function(path, error) {
           read_errors[[length(read_errors) + 1L]] <<- data.frame(
             city = city, phe_type = phe_type, file = path,
@@ -74,7 +76,8 @@ summarize_spatial_coef <- function(model_type = "inla"){
           coef_summary <- tryCatch({
             if (!dir.exists(r_output_dir)) stop("Model directory does not exist")
             if (model_type != "mcmc") {
-              prepare_coef_summary(r_output_dir, phe_type, on_error = record_error)
+              prepare_coef_summary(r_output_dir, phe_type, on_error = record_error,
+                                   decompose = model_type == "inla_decompose")
             } else {
               prepare_coef_summary_mcmc(r_output_dir, phe_type, on_error = record_error)
             }
@@ -117,7 +120,9 @@ summarize_spatial_coef <- function(model_type = "inla"){
                   select(-city_label) |>
                   st_drop_geometry(), 
                 by = "city")
-    write_rds(coef_city_species, save_summary_path)
+    if (model_type != "inla_decompose" || nrow(errors) == 0) {
+      write_rds(coef_city_species, save_summary_path)
+    }
     attr(coef_city_species, "read_errors") <- errors
   }
   return(coef_city_species)
